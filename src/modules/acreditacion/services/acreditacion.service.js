@@ -1,3 +1,4 @@
+const crypto = require('crypto');
 const { db } = require('../../../config/db');
 const acreditacionRepository = require('../repositories/acreditacion.repository');
 const participantesRepository = require('../../participantes/repositories/participantes.repository');
@@ -228,7 +229,9 @@ async function acreditarGrupal(participanteIds, acreditadorId, orgId, puntoAcces
       throw error;
     }
 
-    const participantes = await participantesRepository.buscarPorIds(participanteIds, trx);
+    // Solo participantes de este evento: la cola offline manda ids en lote
+    const participantes = (await participantesRepository.buscarPorIds(participanteIds, trx))
+      .filter((p) => p.evento_id === eventoId);
     const participantesPorId = new Map(participantes.map((p) => [p.id, p]));
     const acreditadosIds = await acreditacionRepository.buscarCheckinsPorParticipantes(
       participanteIds,
@@ -315,6 +318,70 @@ async function acreditarGrupal(participanteIds, acreditadorId, orgId, puntoAcces
   return resultado;
 }
 
+/**
+ * Copia mínima de los participantes del evento para acreditar sin señal.
+ * Sin DNI ni ficha médica, y con el QR hasheado: el dispositivo solo
+ * puede reconocer un QR que le muestren, no generarlo.
+ */
+async function snapshotOffline(eventoId, acreditadorId) {
+  const sesion = await acreditacionRepository.buscarSesionPorId(acreditadorId);
+  if (!sesion || sesion.evento_id !== eventoId) {
+    const error = new Error('Sesión de acreditación inválida');
+    error.status = 403;
+    throw error;
+  }
+
+  const evento = await eventosRepository.buscarPorId(eventoId);
+  const requiereCertificado = Boolean(evento?.config_certificado && evento.config_certificado !== 'no');
+
+  const filas = await db('participante')
+    .leftJoin('checkin', 'checkin.participante_id', 'participante.id')
+    .where('participante.evento_id', eventoId)
+    .select(
+      'participante.id', 'participante.nombre', 'participante.apellido', 'participante.es_mayor',
+      'participante.estado_pago', 'participante.rol_grupo', 'participante.grupo_id',
+      'participante.estado_vinculo', 'participante.activo', 'participante.qr_personal',
+      'participante.autorizacion_url', 'participante.certificado_url',
+      db.raw('(checkin.id IS NOT NULL) as acreditado')
+    );
+
+  const grupoIds = [...new Set(filas.map((f) => f.grupo_id).filter(Boolean))];
+  const grupos = {};
+  if (grupoIds.length) {
+    const rows = await db('grupo').whereIn('id', grupoIds).select('id', 'nombre', 'localidad');
+    for (const g of rows) grupos[g.id] = { nombre: g.nombre, localidad: g.localidad, solicitudes_pendientes: 0 };
+  }
+
+  const participantes = filas.map((p) => {
+    // Misma regla que gruposRepository.listarIntegrantes
+    const en_grupo = Boolean(p.activo) && (
+      p.rol_grupo === 'responsable'
+      || (p.rol_grupo === 'integrante' && p.estado_vinculo !== 'pendiente')
+      || (p.rol_grupo === 'autoinscripto' && p.estado_vinculo === 'aceptado')
+    );
+    // Misma regla que gruposRepository.listarSolicitudes
+    if (p.activo && grupos[p.grupo_id] && p.rol_grupo === 'autoinscripto' && p.estado_vinculo === 'pendiente') {
+      grupos[p.grupo_id].solicitudes_pendientes += 1;
+    }
+    return {
+      qr_hash: crypto.createHash('sha256').update(String(p.qr_personal)).digest('hex'),
+      id: p.id,
+      nombre: p.nombre,
+      apellido: p.apellido,
+      es_mayor: p.es_mayor,
+      estado_pago: p.estado_pago,
+      rol_grupo: p.rol_grupo,
+      grupo_id: p.grupo_id,
+      en_grupo,
+      acreditado: Boolean(p.acreditado),
+      autorizacion_pendiente: !p.autorizacion_url && Boolean(evento?.requiere_autorizacion_menores) && !p.es_mayor,
+      certificado_pendiente: !p.certificado_url && requiereCertificado,
+    };
+  });
+
+  return { participantes, grupos, generado_en: new Date() };
+}
+
 async function listarAcreditadores(eventoId, orgId) {
   return getOrSet(`evento:${eventoId}`, 'acreditadores', () => (
     acreditacionRepository.listarAcreditadores(eventoId, orgId)
@@ -326,5 +393,6 @@ module.exports = {
   escanearQr,
   acreditarIndividual,
   acreditarGrupal,
+  snapshotOffline,
   listarAcreditadores
 };

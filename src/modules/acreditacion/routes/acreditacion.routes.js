@@ -17,6 +17,7 @@ const verificarPagoPendiente = require('../../../middlewares/verificarPagoPendie
 // Router público — escanear QR no requiere auth (lo usa el acreditador en el celular)
 const routerPublico = express.Router();
 routerPublico.get('/escanear', limiterPublico, acreditacionController.escanearQr);
+routerPublico.get('/snapshot', limiterPublico, acreditacionController.snapshotOffline);
 routerPublico.post('/sesion', limiterPublico, verificarPagoPendiente, validate(crearSesionSchema), acreditacionController.crearSesion);
 
 // Acreditar — público porque el acreditador no tiene cuenta,

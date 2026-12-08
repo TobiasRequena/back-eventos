@@ -58,6 +58,22 @@ async function acreditarGrupal(req, res, next) {
   }
 }
 
+/**
+ * GET /api/v1/acreditacion/snapshot?eventoId=&acreditadorId=
+ * Público, pero exige una sesión de acreditador de ese evento.
+ */
+async function snapshotOffline(req, res, next) {
+  try {
+    const { eventoId, acreditadorId } = req.query;
+    if (!eventoId || !acreditadorId) {
+      return res.status(400).json({ error: { message: 'Falta eventoId o acreditadorId' } });
+    }
+    res.status(200).json(await acreditacionService.snapshotOffline(eventoId, acreditadorId));
+  } catch (error) {
+    next(error);
+  }
+}
+
 async function listarAcreditadores(req, res, next) {
   try {
     const { eventoId } = req.query;
@@ -66,4 +82,4 @@ async function listarAcreditadores(req, res, next) {
   } catch (error) { next(error); }
 }
 
-module.exports = { crearSesion, escanearQr, acreditarIndividual, acreditarGrupal, listarAcreditadores };
+module.exports = { crearSesion, escanearQr, acreditarIndividual, acreditarGrupal, snapshotOffline, listarAcreditadores };
