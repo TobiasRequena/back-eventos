@@ -53,6 +53,9 @@ const allowedOrigins = [
 
 const app = express();
 
+// Render pone 1 proxy delante: confiar en él para que req.ip sea la IP real del cliente
+app.set('trust proxy', 1);
+
 // Middlewares globales
 app.use(helmet());
 app.use(
