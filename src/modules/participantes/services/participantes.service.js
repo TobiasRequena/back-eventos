@@ -152,6 +152,7 @@ function contactoEmergenciaRequerido(solicitaContactoEmergencia, esMenor) {
  *    si no tiene costo, arranca en 'no_aplica'.
  */
 async function crearParticipante(orgId, datos) {
+  let enviarMailInscripcion;
   const resultado = await db.transaction(async (trx) => {
     // 1. Verificar que el evento existe
     const evento = await buscarEventoCacheado(datos.eventoId, trx);
@@ -394,8 +395,8 @@ async function crearParticipante(orgId, datos) {
       dni: datos.dni,
     };
 
-    // fire and forget — después de que la transacción commitea
-    setTimeout(async () => {
+    // Se ejecuta después del commit: antes, la fila todavía no es visible
+    enviarMailInscripcion = async () => {
       try {
         if (datos.rolGrupo === 'responsable') return;
 
@@ -434,7 +435,7 @@ async function crearParticipante(orgId, datos) {
       } catch (err) {
         console.error('[mail] Error al enviar mail de inscripción:', err.message);
       }
-    }, 3000);
+    };
 
     return sanitizarParticipante({
       ...participante,
@@ -445,6 +446,8 @@ async function crearParticipante(orgId, datos) {
   invalidar(`evento:${datos.eventoId}`);
 
   // fire and forget FUERA de la transacción
+  // La espera da tiempo a que el front suba la autorización: si no, el mail la reclama
+  setTimeout(enviarMailInscripcion, 3000);
   setImmediate(() => {
     verificarYGenerarCargo(datos.eventoId).catch((err) => {
       console.error('[pagos] Error al verificar cargo:', err.message);

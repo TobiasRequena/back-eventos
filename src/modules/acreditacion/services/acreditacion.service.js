@@ -1,8 +1,10 @@
+const crypto = require('crypto');
 const { db } = require('../../../config/db');
 const acreditacionRepository = require('../repositories/acreditacion.repository');
 const participantesRepository = require('../../participantes/repositories/participantes.repository');
 const gruposRepository = require('../../grupos/repositories/grupos.repository');
 const eventosRepository = require('../../eventos/repositories/eventos.repository');
+const pagosInscripcionService = require('../../pagos/services/pagosInscripcion.service');
 const { emitirAEvento } = require('../../../sockets/emitter');
 const EVENTOS_WS = require('../../../sockets/events');
 const { desencriptar } = require('../../../utils/encryption');
@@ -36,6 +38,15 @@ async function crearSesion(orgId, datos) {
   return sesion;
 }
 
+async function exigirSesion(eventoId, acreditadorId) {
+  const sesion = await acreditacionRepository.buscarSesionPorId(acreditadorId);
+  if (!sesion || sesion.evento_id !== eventoId) {
+    const error = new Error('Sesión de acreditación inválida');
+    error.status = 403;
+    throw error;
+  }
+}
+
 /**
  * Escanea un QR y devuelve los datos del participante.
  * Si es un referente, devuelve también los integrantes de su grupo
@@ -59,6 +70,24 @@ async function escanearQr(qrPersonal, eventoId) {
     throw error;
   }
 
+  return armarResultado(participante, eventoId);
+}
+
+/**
+ * Igual que escanearQr, para quien no tiene el QR a mano.
+ */
+async function buscarPorDni(dni, eventoId, acreditadorId) {
+  await exigirSesion(eventoId, acreditadorId);
+  const participante = await participantesRepository.buscarPorDniEnEvento(dni, eventoId);
+  if (!participante) {
+    const error = new Error('No hay ningún participante con ese DNI');
+    error.status = 404;
+    throw error;
+  }
+  return armarResultado(participante, eventoId);
+}
+
+async function armarResultado(participante, eventoId) {
   // Desencriptar DNI para mostrar en la pantalla de acreditación
   let dniLegible = participante.dni;
   try { dniLegible = desencriptar(participante.dni); } catch { }
@@ -77,19 +106,14 @@ async function escanearQr(qrPersonal, eventoId) {
       integrantes.map((i) => i.id)
     );
 
-    const integrantesConEstado = integrantes.map((i) => {
-      let dniIntegrante = i.dni;
-      try { dniIntegrante = desencriptar(i.dni); } catch { }
-      return {
-        id: i.id,
-        nombre: i.nombre,
-        apellido: i.apellido,
-        dni: dniIntegrante,
-        es_mayor: i.es_mayor,
-        estado_pago: i.estado_pago,
-        acreditado: acreditadosIds.has(i.id),
-      };
-    });
+    const integrantesConEstado = integrantes.map((i) => ({
+      id: i.id,
+      nombre: i.nombre,
+      apellido: i.apellido,
+      es_mayor: i.es_mayor,
+      estado_pago: i.estado_pago,
+      acreditado: acreditadosIds.has(i.id),
+    }));
 
     grupo = {
       id: grupoData.id,
@@ -102,11 +126,17 @@ async function escanearQr(qrPersonal, eventoId) {
   // Si es integrante → traer datos básicos del grupo
   if (['integrante', 'autoinscripto'].includes(participante.rol_grupo) && participante.grupo_id) {
     const grupoData = await gruposRepository.buscarPorId(participante.grupo_id);
+    const referente = grupoData.responsable_id
+      ? await participantesRepository.buscarPorId(grupoData.responsable_id)
+      : null;
     grupo = {
       id: grupoData.id,
       nombre: grupoData.nombre,
       parroquia: grupoData.parroquia,
       localidad: grupoData.localidad,
+      referente: referente?.activo
+        ? { nombre: referente.nombre, apellido: referente.apellido, acreditado: referente.acreditado }
+        : null,
     };
   }
 
@@ -115,6 +145,8 @@ async function escanearQr(qrPersonal, eventoId) {
   const requiereAutorizacion = Boolean(evento?.requiere_autorizacion_menores) && esMenor;
   const requiereCertificado = Boolean(evento?.config_certificado && evento.config_certificado !== 'no');
   const ficha = await db('ficha_medica').where({ participante_id: participante.id }).first();
+  // Sin URLs de comprobantes: el endpoint es público y basta saber qué cuotas debe
+  const cuotas = await pagosInscripcionService.listarCuotasPublico(participante.id);
 
   return {
     participante: {
@@ -129,12 +161,11 @@ async function escanearQr(qrPersonal, eventoId) {
       tiene_ficha_medica: !!ficha,
       tiene_autorizacion: !!participante.autorizacion_url,
       tiene_certificado: !!participante.certificado_url,
-      autorizacion_url: participante.autorizacion_url,
-      certificado_url: participante.certificado_url,
       autorizacion_pendiente: !participante.autorizacion_url && requiereAutorizacion,
       certificado_pendiente: !participante.certificado_url && requiereCertificado,
     },
     grupo, // null si no es referente
+    cuotas,
   };
 }
 
@@ -228,7 +259,9 @@ async function acreditarGrupal(participanteIds, acreditadorId, orgId, puntoAcces
       throw error;
     }
 
-    const participantes = await participantesRepository.buscarPorIds(participanteIds, trx);
+    // Solo participantes de este evento: la cola offline manda ids en lote
+    const participantes = (await participantesRepository.buscarPorIds(participanteIds, trx))
+      .filter((p) => p.evento_id === eventoId);
     const participantesPorId = new Map(participantes.map((p) => [p.id, p]));
     const acreditadosIds = await acreditacionRepository.buscarCheckinsPorParticipantes(
       participanteIds,
@@ -315,6 +348,68 @@ async function acreditarGrupal(participanteIds, acreditadorId, orgId, puntoAcces
   return resultado;
 }
 
+/**
+ * Copia mínima de los participantes del evento para acreditar sin señal.
+ * Sin DNI ni ficha médica, y con el QR hasheado: el dispositivo solo
+ * puede reconocer un QR que le muestren, no generarlo.
+ * Del hash del DNI van solo 5 caracteres: alcanzan para buscar, pero
+ * coinciden con ~100 DNI posibles (el hash entero se revierte por fuerza bruta).
+ */
+async function snapshotOffline(eventoId, acreditadorId) {
+  await exigirSesion(eventoId, acreditadorId);
+
+  const evento = await eventosRepository.buscarPorId(eventoId);
+  const requiereCertificado = Boolean(evento?.config_certificado && evento.config_certificado !== 'no');
+
+  const filas = await db('participante')
+    .leftJoin('checkin', 'checkin.participante_id', 'participante.id')
+    .where('participante.evento_id', eventoId)
+    .select(
+      'participante.id', 'participante.nombre', 'participante.apellido', 'participante.es_mayor',
+      'participante.estado_pago', 'participante.rol_grupo', 'participante.grupo_id',
+      'participante.estado_vinculo', 'participante.activo', 'participante.qr_personal', 'participante.dni_hash',
+      'participante.autorizacion_url', 'participante.certificado_url',
+      db.raw('(checkin.id IS NOT NULL) as acreditado')
+    );
+
+  const grupoIds = [...new Set(filas.map((f) => f.grupo_id).filter(Boolean))];
+  const grupos = {};
+  if (grupoIds.length) {
+    const rows = await db('grupo').whereIn('id', grupoIds).select('id', 'nombre', 'localidad');
+    for (const g of rows) grupos[g.id] = { nombre: g.nombre, localidad: g.localidad, solicitudes_pendientes: 0 };
+  }
+
+  const participantes = filas.map((p) => {
+    // Misma regla que gruposRepository.listarIntegrantes
+    const en_grupo = Boolean(p.activo) && (
+      p.rol_grupo === 'responsable'
+      || (p.rol_grupo === 'integrante' && p.estado_vinculo !== 'pendiente')
+      || (p.rol_grupo === 'autoinscripto' && p.estado_vinculo === 'aceptado')
+    );
+    // Misma regla que gruposRepository.listarSolicitudes
+    if (p.activo && grupos[p.grupo_id] && p.rol_grupo === 'autoinscripto' && p.estado_vinculo === 'pendiente') {
+      grupos[p.grupo_id].solicitudes_pendientes += 1;
+    }
+    return {
+      qr_hash: crypto.createHash('sha256').update(String(p.qr_personal)).digest('hex'),
+      dni_hash5: p.activo && p.dni_hash ? p.dni_hash.slice(0, 5) : null,
+      id: p.id,
+      nombre: p.nombre,
+      apellido: p.apellido,
+      es_mayor: p.es_mayor,
+      estado_pago: p.estado_pago,
+      rol_grupo: p.rol_grupo,
+      grupo_id: p.grupo_id,
+      en_grupo,
+      acreditado: Boolean(p.acreditado),
+      autorizacion_pendiente: !p.autorizacion_url && Boolean(evento?.requiere_autorizacion_menores) && !p.es_mayor,
+      certificado_pendiente: !p.certificado_url && requiereCertificado,
+    };
+  });
+
+  return { participantes, grupos, generado_en: new Date() };
+}
+
 async function listarAcreditadores(eventoId, orgId) {
   return getOrSet(`evento:${eventoId}`, 'acreditadores', () => (
     acreditacionRepository.listarAcreditadores(eventoId, orgId)
@@ -324,7 +419,9 @@ async function listarAcreditadores(eventoId, orgId) {
 module.exports = {
   crearSesion,
   escanearQr,
+  buscarPorDni,
   acreditarIndividual,
   acreditarGrupal,
+  snapshotOffline,
   listarAcreditadores
 };

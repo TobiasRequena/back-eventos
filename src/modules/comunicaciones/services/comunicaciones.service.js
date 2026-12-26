@@ -17,8 +17,8 @@ async function verificarEventoDeLaOrg(eventoId, orgId) {
   return evento;
 }
 
-async function obtenerDestinatarios(eventoId, destinatarios, filtros) {
-  // Base: inscriptos o acreditados
+async function obtenerDestinatarios(eventoId, destinatarios, filtros, grupoIds = []) {
+  // Base: inscriptos o acreditados. El filtro por evento_id descarta ids de grupos de otro evento.
   let query = db('participante')
     .where({ 'participante.evento_id': eventoId, 'participante.activo': true })
     .select('participante.id', 'participante.email', 'participante.nombre', 'participante.apellido', 'participante.respuestas_form');
@@ -27,9 +27,23 @@ async function obtenerDestinatarios(eventoId, destinatarios, filtros) {
     query = query.join('checkin', 'checkin.participante_id', 'participante.id');
   } else if (destinatarios === 'referentes') {
     query = query.where({ 'participante.rol_grupo': 'responsable' });
+  } else if (destinatarios === 'grupos') {
+    // Misma regla de integrante aceptado que grupos.repository.listarIntegrantes
+    query = query
+      .whereIn('participante.grupo_id', grupoIds)
+      .where((b) => {
+        b.where({ 'participante.rol_grupo': 'responsable' })
+          .orWhere((q) => q.where({ 'participante.rol_grupo': 'integrante' }).whereNot({ 'participante.estado_vinculo': 'pendiente' }))
+          .orWhere((q) => q.where({ 'participante.rol_grupo': 'autoinscripto', 'participante.estado_vinculo': 'aceptado' }));
+      });
+  } else if (destinatarios === 'grupos_trabajo') {
+    query = query
+      .join('grupo_trabajo_participante', 'grupo_trabajo_participante.participante_id', 'participante.id')
+      .whereIn('grupo_trabajo_participante.grupo_trabajo_id', grupoIds);
   }
 
-  const participantes = await query;
+  // Un participante puede estar en grupos de dos agrupaciones distintas: un solo mail por persona
+  const participantes = [...new Map((await query).map((p) => [p.id, p])).values()];
 
   // Aplicar filtros de campos de formulario
   if (!filtros || filtros.length === 0) return participantes;
@@ -69,7 +83,7 @@ function templateComunicacion({ nombreEvento, asunto, mensaje }) {
 async function enviarComunicacion(eventoId, orgId, usuarioId, datos, archivos = []) {
   const evento = await verificarEventoDeLaOrg(eventoId, orgId);
 
-  if (datos.destinatarios === 'referentes' && !evento.tiene_grupos) {
+  if (['referentes', 'grupos'].includes(datos.destinatarios) && !evento.tiene_grupos) {
     const error = new Error('Este evento no tiene grupos habilitados');
     error.status = 400;
     throw error;
@@ -108,7 +122,7 @@ async function enviarComunicacion(eventoId, orgId, usuarioId, datos, archivos = 
   invalidar(`evento:${eventoId}`);
 
   // Obtener destinatarios
-  const destinatarios = await obtenerDestinatarios(eventoId, datos.destinatarios, datos.filtros);
+  const destinatarios = await obtenerDestinatarios(eventoId, datos.destinatarios, datos.filtros, datos.grupoIds);
 
   // Enviar mails en background
   setImmediate(async () => {

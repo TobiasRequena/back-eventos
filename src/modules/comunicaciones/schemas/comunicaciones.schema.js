@@ -7,12 +7,17 @@ const enviarComunicacionSchema = z.object({
   body: z.object({
     asunto: z.string().min(1).max(200),
     mensaje: z.string().min(1),
-    destinatarios: z.enum(['inscriptos', 'acreditados', 'referentes']),
+    destinatarios: z.enum(['inscriptos', 'acreditados', 'referentes', 'grupos', 'grupos_trabajo']),
     filtros: z.array(z.object({
       campo_form_id: z.string().uuid(),
       valor: z.string(),
     })).optional(),
-  }),
+    // ids de `grupo` o de `grupo_trabajo` según destinatarios
+    grupoIds: z.array(z.string().uuid()).optional(),
+  }).refine(
+    (b) => !['grupos', 'grupos_trabajo'].includes(b.destinatarios) || b.grupoIds?.length > 0,
+    { message: 'Elegí al menos un grupo', path: ['grupoIds'] }
+  ),
 });
 
 const listarComunicacionesSchema = z.object({

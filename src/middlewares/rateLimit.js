@@ -27,7 +27,7 @@ const limiterAuth = rateLimit({
 // Límite intermedio para endpoints públicos de negocio (acreditación, inscripción, contacto)
 const limiterPublico = rateLimit({
   windowMs: 15 * 60 * 1000,
-  limit: 60,
+  limit: 100,
   standardHeaders: true,
   legacyHeaders: false,
   handler: crearHandler('Demasiadas solicitudes, intentá de nuevo más tarde'),
