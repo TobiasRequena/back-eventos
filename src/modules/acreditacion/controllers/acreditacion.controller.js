@@ -12,15 +12,19 @@ async function crearSesion(req, res, next) {
 
 /**
  * GET /api/v1/acreditacion/escanear?qr=:qrPersonal&eventoId=:eventoId
+ * GET /api/v1/acreditacion/escanear?dni=:dni&eventoId=:eventoId&acreditadorId=:acreditadorId
  * Público — el acreditador no tiene cuenta, solo tiene la sesión.
+ * Por DNI se exige esa sesión: un DNI se adivina, un QR no.
  */
 async function escanearQr(req, res, next) {
   try {
-    const { qr, eventoId } = req.query;
-    if (!qr || !eventoId) {
-      return res.status(400).json({ error: { message: 'Falta qr o eventoId' } });
+    const { qr, dni, eventoId, acreditadorId } = req.query;
+    if (!eventoId || !(qr || (dni && acreditadorId))) {
+      return res.status(400).json({ error: { message: 'Falta eventoId, y qr o dni con acreditadorId' } });
     }
-    const resultado = await acreditacionService.escanearQr(qr, eventoId);
+    const resultado = qr
+      ? await acreditacionService.escanearQr(qr, eventoId)
+      : await acreditacionService.buscarPorDni(dni, eventoId, acreditadorId);
     res.status(200).json(resultado);
   } catch (error) {
     next(error);
