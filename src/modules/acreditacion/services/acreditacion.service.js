@@ -8,7 +8,7 @@ const pagosInscripcionService = require('../../pagos/services/pagosInscripcion.s
 const { emitirAEvento } = require('../../../sockets/emitter');
 const EVENTOS_WS = require('../../../sockets/events');
 const { desencriptar } = require('../../../utils/encryption');
-const { eventoEstaCerrado } = require('../../eventos/services/eventos.service');
+const { eventoFinalizado } = require('../../eventos/services/eventos.service');
 const { getOrSet, invalidar } = require('../../../utils/cache');
 
 /**
@@ -184,7 +184,7 @@ async function acreditarIndividual(participanteId, acreditadorId, orgId, puntoAc
     }
 
     const evento = await eventosRepository.buscarPorId(participante.evento_id, trx);
-    if (eventoEstaCerrado(evento)) {
+    if (eventoFinalizado(evento)) {
       const error = new Error('Las acreditaciones para este evento están cerradas');
       error.status = 409;
       throw error;
@@ -253,7 +253,7 @@ async function acreditarGrupal(participanteIds, acreditadorId, orgId, puntoAcces
     }
 
     const evento = await eventosRepository.buscarPorId(eventoId, trx);
-    if (eventoEstaCerrado(evento)) {
+    if (eventoFinalizado(evento)) {
       const error = new Error('Las acreditaciones para este evento están cerradas');
       error.status = 409;
       throw error;

@@ -707,16 +707,23 @@ async function obtenerStatsInscripciones(orgId, rango = '7d') {
 }
 
 /**
- * Verifica si un evento está cerrado para inscripciones y acreditaciones.
+ * El evento terminó hace más de 2hs: ya no se acredita.
+ * Cerrar las inscripciones no cuenta: se cierran antes del evento y hay que poder acreditar igual.
+ */
+function eventoFinalizado(evento) {
+  const fechaCierre = new Date(evento.fecha_fin);
+  fechaCierre.setHours(fechaCierre.getHours() + 2);
+  return new Date() > fechaCierre;
+}
+
+/**
+ * Verifica si un evento está cerrado para inscripciones.
  * Se cierra si:
  * 1. El admin lo cerró manualmente (inscripciones_cerradas = true)
  * 2. La fecha_fin + 2hs ya pasó
  */
 function eventoEstaCerrado(evento) {
-  if (evento.inscripciones_cerradas) return true;
-  const fechaCierre = new Date(evento.fecha_fin);
-  fechaCierre.setHours(fechaCierre.getHours() + 2);
-  return new Date() > fechaCierre;
+  return Boolean(evento.inscripciones_cerradas) || eventoFinalizado(evento);
 }
 
 async function listarPendientesPago(id, orgId) {
@@ -758,6 +765,7 @@ module.exports = {
   generarExcelInscriptos,
   obtenerStatsInscripciones,
   eventoEstaCerrado,
+  eventoFinalizado,
   listarPendientesPago,
   listarFichasMedicas,
   listarContactosEmergencia,
